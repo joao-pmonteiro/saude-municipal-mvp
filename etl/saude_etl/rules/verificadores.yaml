@@ -1,0 +1,282 @@
+# Catálogo de verificadores (motor declarativo).
+#
+# Cada verificador é uma consulta SQL que devolve uma linha por ocorrência com:
+#   ibge6, entidade, competencia, valor_risco, mensagem
+# O motor grava em `alerta` com fingerprint = id|ibge6|entidade|competencia (dedup por ciclo)
+# e marca como resolvidos os alertas da regra que não reapareceram na execução.
+#
+# Parâmetros: `params` de cada regra + parâmetros globais injetados pelo motor
+# (hoje, siops_ano_esperado, siops_bim_esperado). Para criar uma regra nova basta
+# acrescentar um item aqui; não há código a mudar.
+
+- id: ALT-001
+  titulo: Equipe no CNES sem custeio na parcela APS
+  severidade: critica
+  acao: Solicitar credenciamento/homologação da equipe ou corrigir o cadastro no CNES.
+  link: /municipios/{ibge6}/aps
+  sql: |
+    WITH ult_cnes AS (SELECT ibge6, max(competencia) c FROM cnes_equipe GROUP BY ibge6),
+         ult_pag  AS (SELECT ibge6, max(competencia) c FROM aps_pagamento GROUP BY ibge6),
+         pagas AS (
+           SELECT DISTINCT p.ibge6, p.ine FROM aps_pagamento p
+           JOIN ult_pag u ON u.ibge6 = p.ibge6 AND u.c = p.competencia
+           WHERE p.ine <> '' AND p.valor_pago > 0)
+    SELECT e.ibge6, e.ine AS entidade, up.c AS competencia,
+           COALESCE(r.valor_mensal, 0) AS valor_risco,
+           format('Equipe %%s (%%s, CNES %%s) está ativa no CNES %%s e não recebeu custeio na parcela %%s.',
+                  e.ine, e.tipo, e.cnes, e.competencia, up.c) AS mensagem
+    FROM cnes_equipe e
+    JOIN ult_cnes uc ON uc.ibge6 = e.ibge6 AND uc.c = e.competencia
+    JOIN ult_pag up ON up.ibge6 = e.ibge6
+    LEFT JOIN pagas pg ON pg.ibge6 = e.ibge6 AND pg.ine = e.ine
+    LEFT JOIN aps_valor_referencia r ON r.modalidade = e.tipo
+    WHERE e.ativa AND e.tipo IN ('eSF','eAP','eSB','eMulti') AND pg.ine IS NULL
+
+- id: ALT-002
+  titulo: Valor não recebido na APS acima do limite
+  severidade: alta
+  acao: Abrir a reconciliação por equipe (INE) e corrigir as causas de glosa, qualidade e vínculo.
+  link: /municipios/{ibge6}/aps
+  params: {limite_pct: 5}
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM aps_pagamento GROUP BY ibge6),
+         t AS (
+           SELECT p.ibge6, p.competencia,
+                  sum(p.valor_pago) pago,
+                  sum(GREATEST(p.valor_potencial - p.valor_pago, 0)) nao_recebido
+           FROM aps_pagamento p JOIN ult u ON u.ibge6 = p.ibge6 AND u.c = p.competencia
+           GROUP BY p.ibge6, p.competencia)
+    SELECT ibge6, '' AS entidade, competencia, nao_recebido AS valor_risco,
+           format('A parcela %%s deixou de receber R$ %%s (%%s%%%% do potencial).',
+                  competencia, brl(nao_recebido),
+                  pct(100 * nao_recebido / NULLIF(pago + nao_recebido, 0))) AS mensagem
+    FROM t
+    WHERE nao_recebido > 0
+      AND 100 * nao_recebido / NULLIF(pago + nao_recebido, 0) > %(limite_pct)s
+
+- id: ALT-003
+  titulo: Composição mínima ou carga horária incompleta (pré-glosa)
+  severidade: alta
+  acao: Ajustar a carga horária ou remanejar profissional no CNES antes do fechamento da competência.
+  link: /municipios/{ibge6}/aps
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM cnes_equipe GROUP BY ibge6),
+         eq AS (SELECT e.* FROM cnes_equipe e JOIN ult u ON u.ibge6 = e.ibge6 AND u.c = e.competencia
+                WHERE e.ativa AND e.tipo IN ('eSF','eAP','eSB')),
+         prof AS (
+           SELECT p.ibge6, p.competencia, p.ine,
+                  max(CASE WHEN p.cbo LIKE '2251%%' OR p.cbo LIKE '2231%%' THEN p.carga_horaria END) med_ch,
+                  max(CASE WHEN p.cbo LIKE '2235%%' THEN p.carga_horaria END) enf_ch,
+                  max(CASE WHEN p.cbo LIKE '3222%%' THEN p.carga_horaria END) tec_ch,
+                  max(CASE WHEN p.cbo LIKE '2232%%' THEN p.carga_horaria END) dent_ch
+           FROM cnes_profissional p WHERE p.ine <> ''
+           GROUP BY p.ibge6, p.competencia, p.ine),
+         falhas AS (
+           SELECT eq.ibge6, eq.ine, eq.tipo, eq.competencia,
+             CASE eq.tipo
+               WHEN 'eSF' THEN concat_ws('; ',
+                  CASE WHEN pr.med_ch IS NULL THEN 'sem médico' WHEN pr.med_ch < 40 THEN 'médico com '||pr.med_ch||'h (mín. 40h)' END,
+                  CASE WHEN pr.enf_ch IS NULL THEN 'sem enfermeiro' WHEN pr.enf_ch < 40 THEN 'enfermeiro com '||pr.enf_ch||'h (mín. 40h)' END,
+                  CASE WHEN pr.tec_ch IS NULL THEN 'sem técnico/auxiliar de enfermagem' END)
+               WHEN 'eAP' THEN concat_ws('; ',
+                  CASE WHEN pr.med_ch IS NULL THEN 'sem médico' WHEN pr.med_ch < 20 THEN 'médico com '||pr.med_ch||'h (mín. 20h)' END,
+                  CASE WHEN pr.enf_ch IS NULL THEN 'sem enfermeiro' WHEN pr.enf_ch < 20 THEN 'enfermeiro com '||pr.enf_ch||'h (mín. 20h)' END)
+               WHEN 'eSB' THEN
+                  CASE WHEN pr.dent_ch IS NULL THEN 'sem cirurgião-dentista' WHEN pr.dent_ch < 20 THEN 'dentista com '||pr.dent_ch||'h (mín. 20h)' END
+             END AS problema
+           FROM eq LEFT JOIN prof pr ON pr.ibge6 = eq.ibge6 AND pr.competencia = eq.competencia AND pr.ine = eq.ine)
+    SELECT f.ibge6, f.ine AS entidade, f.competencia, COALESCE(r.valor_mensal, 0) AS valor_risco,
+           format('Equipe %%s (%%s): %%s.', f.ine, f.tipo, f.problema) AS mensagem
+    FROM falhas f LEFT JOIN aps_valor_referencia r ON r.modalidade = f.tipo
+    WHERE f.problema IS NOT NULL AND f.problema <> ''
+
+- id: ALT-004
+  titulo: Equipe com meses seguidos sem produção
+  severidade: critica
+  acao: Regularizar o envio da produção da equipe (risco de suspensão do custeio).
+  link: /municipios/{ibge6}/aps
+  params: {meses: 3}
+  sql: |
+    WITH comps AS (
+           SELECT ibge6, competencia, dense_rank() OVER (PARTITION BY ibge6 ORDER BY competencia DESC) rk
+           FROM (SELECT DISTINCT ibge6, competencia FROM aps_producao) x),
+         janela AS (SELECT * FROM comps WHERE rk <= %(meses)s),
+         ult_cnes AS (SELECT ibge6, max(competencia) c FROM cnes_equipe GROUP BY ibge6),
+         eq AS (SELECT e.* FROM cnes_equipe e JOIN ult_cnes u ON u.ibge6 = e.ibge6 AND u.c = e.competencia WHERE e.ativa),
+         sem AS (
+           SELECT eq.ibge6, eq.ine, eq.tipo, max(j.competencia) ultima,
+                  count(*) FILTER (WHERE COALESCE(p.registros, 0) = 0) zeros, count(*) total
+           FROM eq JOIN janela j ON j.ibge6 = eq.ibge6
+           LEFT JOIN aps_producao p ON p.ibge6 = eq.ibge6 AND p.ine = eq.ine AND p.competencia = j.competencia
+           GROUP BY eq.ibge6, eq.ine, eq.tipo)
+    SELECT s.ibge6, s.ine AS entidade, s.ultima AS competencia, COALESCE(r.valor_mensal, 0) AS valor_risco,
+           format('Equipe %%s (%%s) está há %%s competências sem produção registrada.', s.ine, s.tipo, s.zeros) AS mensagem
+    FROM sem s LEFT JOIN aps_valor_referencia r ON r.modalidade = s.tipo
+    WHERE s.total = %(meses)s AND s.zeros = %(meses)s
+
+- id: ALT-005
+  titulo: Execução do teto MAC fora da faixa
+  severidade: media
+  acao: Rever a programação física-orçamentária ou solicitar remanejamento do teto na CIB.
+  link: /municipios/{ibge6}/mac
+  params: {minimo_pct: 70, maximo_pct: 110, financiamento_mac: ['06']}
+  sql: |
+    WITH prod AS (
+           SELECT ibge6, competencia, sum(valor) v FROM (
+             SELECT ibge6, competencia, valor_aprovado valor FROM sia_producao
+              WHERE gestao = 'M' AND financiamento = ANY(%(financiamento_mac)s)
+             UNION ALL
+             SELECT ibge6, competencia, valor FROM sih_aih WHERE gestao = 'M' AND situacao = 'aprovada') x
+           GROUP BY ibge6, competencia),
+         ult AS (SELECT p.ibge6, max(p.competencia) c FROM prod p
+                 JOIN mac_teto t ON t.ibge6 = p.ibge6 AND t.competencia = p.competencia GROUP BY p.ibge6)
+    SELECT p.ibge6, '' AS entidade, p.competencia,
+           abs(t.teto_livre - p.v) AS valor_risco,
+           format('Produção MAC municipal de R$ %%s contra teto livre de R$ %%s (%%s%%%% executado) em %%s.',
+                  brl(p.v), brl(t.teto_livre),
+                  pct(100 * p.v / NULLIF(t.teto_livre, 0)), p.competencia) AS mensagem
+    FROM prod p JOIN ult u ON u.ibge6 = p.ibge6 AND u.c = p.competencia
+    JOIN mac_teto t ON t.ibge6 = p.ibge6 AND t.competencia = p.competencia
+    WHERE t.teto_livre > 0
+      AND (100 * p.v / t.teto_livre < %(minimo_pct)s OR 100 * p.v / t.teto_livre > %(maximo_pct)s)
+
+- id: ALT-006
+  titulo: Glosa ambulatorial (SIA) elevada no estabelecimento
+  severidade: alta
+  acao: Corrigir os motivos de glosa mais frequentes do estabelecimento e reapresentar quando possível.
+  link: /municipios/{ibge6}/mac
+  params: {limite_pct: 5, valor_minimo: 1000}
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM sia_producao GROUP BY ibge6),
+         t AS (
+           SELECT s.ibge6, s.cnes, s.competencia,
+                  sum(s.valor_apresentado) apres, sum(s.valor_apresentado - s.valor_aprovado) glosa
+           FROM sia_producao s JOIN ult u ON u.ibge6 = s.ibge6 AND u.c = s.competencia
+           GROUP BY s.ibge6, s.cnes, s.competencia)
+    SELECT ibge6, cnes AS entidade, competencia, glosa AS valor_risco,
+           format('CNES %%s teve R$ %%s glosados (%%s%%%% do apresentado) em %%s.', cnes,
+                  brl(glosa), pct(100 * glosa / NULLIF(apres, 0)), competencia) AS mensagem
+    FROM t
+    WHERE glosa >= %(valor_minimo)s AND 100 * glosa / NULLIF(apres, 0) > %(limite_pct)s
+
+- id: ALT-007
+  titulo: AIH rejeitadas sem reapresentação
+  severidade: alta
+  acao: Corrigir o motivo da rejeição e reapresentar as AIH dentro do prazo.
+  link: /municipios/{ibge6}/mac
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM sih_aih WHERE situacao = 'rejeitada' GROUP BY ibge6),
+         rej AS (
+           SELECT a.ibge6, a.cnes, a.competencia, sum(a.quantidade) qtd
+           FROM sih_aih a JOIN ult u ON u.ibge6 = a.ibge6 AND u.c = a.competencia
+           WHERE a.situacao = 'rejeitada' GROUP BY a.ibge6, a.cnes, a.competencia),
+         media AS (
+           SELECT ibge6, cnes, sum(valor) / NULLIF(sum(quantidade), 0) vm
+           FROM sih_aih WHERE situacao = 'aprovada' GROUP BY ibge6, cnes)
+    SELECT r.ibge6, r.cnes AS entidade, r.competencia,
+           round(r.qtd * COALESCE(m.vm, 0), 2) AS valor_risco,
+           format('CNES %%s tem %%s AIH rejeitadas em %%s (valor estimado pela AIH média do estabelecimento).',
+                  r.cnes, r.qtd, r.competencia) AS mensagem
+    FROM rej r LEFT JOIN media m ON m.ibge6 = r.ibge6 AND m.cnes = r.cnes
+    WHERE r.qtd > 0
+
+- id: ALT-008
+  titulo: Procedimento incompatível com CBO ou habilitação (anti-glosa)
+  severidade: media
+  acao: Ajustar o CBO do profissional ou a habilitação do estabelecimento no CNES, ou o faturamento.
+  link: /municipios/{ibge6}/mac
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM sia_producao GROUP BY ibge6),
+         s AS (SELECT p.* FROM sia_producao p JOIN ult u ON u.ibge6 = p.ibge6 AND u.c = p.competencia),
+         versao AS (SELECT max(competencia) c FROM sigtap_procedimento),
+         exige_cbo AS (SELECT DISTINCT procedimento FROM sigtap_proc_cbo, versao v WHERE competencia = v.c),
+         exige_hab AS (SELECT DISTINCT procedimento FROM sigtap_proc_habilitacao, versao v WHERE competencia = v.c),
+         achados AS (
+           SELECT s.ibge6, s.cnes, s.procedimento, s.competencia, sum(s.valor_apresentado) valor,
+             bool_or(s.cbo <> '' AND s.procedimento IN (SELECT procedimento FROM exige_cbo) AND NOT EXISTS (
+               SELECT 1 FROM sigtap_proc_cbo c, versao v WHERE c.competencia = v.c
+                 AND c.procedimento = s.procedimento AND c.cbo = s.cbo)) cbo_ruim,
+             bool_or(s.procedimento IN (SELECT procedimento FROM exige_hab) AND NOT EXISTS (
+               SELECT 1 FROM sigtap_proc_habilitacao h, versao v, cnes_habilitacao ch
+                WHERE h.competencia = v.c AND h.procedimento = s.procedimento
+                  AND ch.ibge6 = s.ibge6 AND ch.cnes = s.cnes AND ch.habilitacao = h.habilitacao)) hab_ruim
+           FROM s GROUP BY s.ibge6, s.cnes, s.procedimento, s.competencia)
+    SELECT ibge6, cnes || ':' || procedimento AS entidade, competencia, valor AS valor_risco,
+           format('CNES %%s apresentou o procedimento %%s %%s.', cnes, procedimento,
+                  concat_ws(' e ', CASE WHEN cbo_ruim THEN 'com CBO não permitido pela SIGTAP' END,
+                                   CASE WHEN hab_ruim THEN 'sem a habilitação exigida' END)) AS mensagem
+    FROM achados WHERE cbo_ruim OR hab_ruim
+
+- id: ALT-009
+  titulo: Aplicação em saúde abaixo do mínimo de 15%
+  severidade: critica
+  acao: Reprogramar a despesa com ações e serviços públicos de saúde (ASPS) até o fim do exercício.
+  link: /municipios/{ibge6}/financeiro
+  params: {minimo_pct: 15}
+  sql: |
+    WITH ult AS (
+           SELECT DISTINCT ON (ibge6) ibge6, ano, bimestre, valor, receita_base, despesa_asps
+           FROM siops_indicador WHERE indicador = '3.2'
+           ORDER BY ibge6, ano DESC, bimestre DESC)
+    SELECT ibge6, '' AS entidade, (ano::text || lpad(bimestre::text, 2, '0')) AS competencia,
+           GREATEST(COALESCE(receita_base, 0) * %(minimo_pct)s / 100.0 - COALESCE(despesa_asps, 0), 0) AS valor_risco,
+           format('SIOPS %%s, %%sº bimestre: %%s%%%% aplicados em saúde (mínimo legal de %%s%%%%).',
+                  ano, bimestre, pct(valor), %(minimo_pct)s) AS mensagem
+    FROM ult WHERE valor < %(minimo_pct)s
+
+- id: ALT-010
+  titulo: Bimestre do SIOPS não transmitido no prazo
+  severidade: alta
+  acao: Transmitir o bimestre no SIOPS para evitar restrição de transferências.
+  link: /municipios/{ibge6}/financeiro
+  sql: |
+    WITH ult AS (
+           SELECT m.ibge6, max(s.ano * 10 + s.bimestre) ab
+           FROM municipio m
+           JOIN carteira c ON c.ibge6 = m.ibge6
+           LEFT JOIN siops_indicador s ON s.ibge6 = m.ibge6
+           GROUP BY m.ibge6)
+    SELECT ibge6, '' AS entidade,
+           (%(siops_ano_esperado)s::text || lpad(%(siops_bim_esperado)s::text, 2, '0')) AS competencia,
+           0 AS valor_risco,
+           format('O %%sº bimestre de %%s já venceu e não consta no SIOPS.', %(siops_bim_esperado)s, %(siops_ano_esperado)s) AS mensagem
+    FROM ult
+    WHERE COALESCE(ab, 0) < %(siops_ano_esperado)s * 10 + %(siops_bim_esperado)s
+
+- id: ALT-011
+  titulo: Queda de repasse federal em um programa
+  severidade: media
+  acao: Verificar suspensão, pendência de cadastro ou de prestação de contas no programa.
+  link: /municipios/{ibge6}/financeiro
+  params: {queda_pct: 20, media_minima: 5000}
+  sql: |
+    WITH m AS (
+           SELECT ibge6, acao, competencia, sum(valor) v FROM fns_repasse GROUP BY ibge6, acao, competencia),
+         ult AS (SELECT ibge6, max(competencia) c FROM fns_repasse GROUP BY ibge6),
+         ref AS (
+           SELECT m.ibge6, m.acao, u.c,
+                  max(m.v) FILTER (WHERE m.competencia = u.c) atual,
+                  avg(m.v) FILTER (WHERE m.competencia < u.c AND m.competencia >= to_char(to_date(u.c, 'YYYYMM') - interval '3 months', 'YYYYMM')) media3
+           FROM m JOIN ult u ON u.ibge6 = m.ibge6
+           GROUP BY m.ibge6, m.acao, u.c)
+    SELECT ibge6, acao AS entidade, c AS competencia, media3 - COALESCE(atual, 0) AS valor_risco,
+           format('Repasse de "%%s" em %%s: R$ %%s, contra média de R$ %%s nos 3 meses anteriores.', acao, c,
+                  brl(COALESCE(atual, 0)), brl(media3)) AS mensagem
+    FROM ref
+    WHERE media3 >= %(media_minima)s AND COALESCE(atual, 0) < media3 * (1 - %(queda_pct)s / 100.0)
+
+- id: ALT-012
+  titulo: Emenda parlamentar parada
+  severidade: media
+  acao: Cobrar a pendência da proposta no FNS/Transferegov e o empenho/pagamento junto ao autor.
+  link: /municipios/{ibge6}/financeiro
+  params: {dias: 60}
+  sql: |
+    SELECT ibge6, codigo AS entidade, (ano::text || '00') AS competencia,
+           GREATEST(empenhado - pago, 0) AS valor_risco,
+           format('Emenda %%s (%%s) sem movimentação desde %%s: empenhado R$ %%s, pago R$ %%s.', codigo,
+                  COALESCE(autor, 'autor não informado'), to_char(ultima_mudanca, 'DD/MM/YYYY'),
+                  brl(empenhado), brl(pago)) AS mensagem
+    FROM emenda
+    WHERE ibge6 IS NOT NULL AND empenhado > pago
+      AND ultima_mudanca < %(hoje)s::date - %(dias)s

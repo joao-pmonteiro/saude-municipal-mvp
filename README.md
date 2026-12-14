@@ -1,0 +1,114 @@
+# Saúde Municipal — MVP
+
+Painel de gestão para secretarias municipais de saúde e consultorias que acompanham vários municípios. Cruza dados abertos do SUS, roda uma coleta todos os dias e gera alertas com o valor em reais que o município está perdendo ou arriscando perder.
+
+Projeto clean-room: reproduz capacidades e métricas comuns ao mercado, com código, textos, marca e visual próprios.
+
+## O que o MVP faz
+
+| Módulo | Conteúdo |
+| --- | --- |
+| Carteira (multi-prefeitura) | Um resumo por município, ordenado pelo valor em risco |
+| Painel do município | Índice de gestão (0 a 1000) com a conta de cada dimensão, valor em risco, não recebido na APS, execução do teto MAC, SIOPS, repasses federais, ações recomendadas e competência de cada fonte |
+| Atenção Primária | Pagamento por componente e reconciliação CNES × pagamento por equipe (INE) |
+| Média e Alta Complexidade | Teto livre × produção SIA/SIH, AIH rejeitadas, glosa por estabelecimento |
+| Financeiro | Repasses por ação, SIOPS com projeção anual, emendas parlamentares |
+| Central de alertas | 12 verificadores com R$, deduplicados por ciclo e resolvidos sozinhos quando o problema some da fonte |
+| Exportação e transparência | Excel e CSV; link público revogável para conselheiros |
+
+## Arquitetura
+
+```
+db/            schema PostgreSQL (dados públicos compartilhados + tabelas por organização)
+etl/           coletores, orquestrador diário e motor de verificadores (Python)
+backend/       API REST (FastAPI)
+web/           telas (Next.js)
+entrada/       pasta monitorada para arquivos CSV das fontes sem API validada
+docs/modelos/  modelos de CSV por fonte (valores ilustrativos)
+```
+
+Rotina diária (fuso America/Sao_Paulo):
+
+1. **02h, monitor e ingestão:** cada coletor descobre o que a fonte publicou, compara o hash com a última carga e só grava o que mudou (upsert pela chave natural). Tudo fica registrado em `etl_run`, e a competência de cada fonte em `competencia_fonte` (completa, em consolidação, parcial ou preliminar).
+2. **05h, alertas:** o motor roda o catálogo `etl/saude_etl/rules/verificadores.yaml`. Cada regra é uma consulta SQL; para criar uma regra nova basta acrescentar um item no YAML.
+
+Coletar todo dia não significa que todas as fontes mudam todo dia. FNS e emendas mudam diariamente; CNES, SIA, SIH, SIGTAP e pagamento APS saem por competência mensal; SIOPS é bimestral. O job diário verifica se saiu competência nova e carrega só o delta.
+
+## Fontes
+
+| Fonte | Como entra | Situação |
+| --- | --- | --- |
+| IBGE (municípios e população) | API servicodados.ibge.gov.br | Automática |
+| CNES (equipes, profissionais, habilitações) | FTP DATASUS, arquivos .dbc por UF | Automática; validar mapeamento de colunas marcado com `VALIDAR` |
+| SIA e SIH (produção, AIH, rejeitadas) | FTP DATASUS, arquivos .dbc por UF | Automática; idem |
+| SIGTAP | ZIP mensal no FTP DATASUS, lido pelos arquivos de layout | Automática |
+| Emendas (função Saúde) | API do Portal da Transparência (chave gratuita) | Automática com `PORTAL_TRANSPARENCIA_CHAVE` |
+| FNS, SIOPS, Pagamento APS, produção APS, SISMAC | CSV na pasta `entrada/` (`{fonte}_{escopo}_{AAAAMM}.csv`) | Semiautomática até validar as rotas de exportação dos portais |
+
+As rotas do FNS, SIOPS, Relatório de Pagamento APS e SISMAC não foram testadas daqui porque o ambiente de desenvolvimento bloqueia os portais do governo. O próximo passo é validá-las a partir do servidor de produção e trocar o importador de CSV por coletores automáticos com a mesma interface (`Coletor.disponiveis` e `Coletor.baixar`).
+
+CNS de profissionais nunca é guardado em claro (hash com sal em `CNS_SALT`). A tabela `aps_valor_referencia` deve ser preenchida com os valores vigentes da portaria de financiamento da APS; sem ela, os alertas de equipe saem com R$ 0.
+
+## Rodar com Docker
+
+```bash
+cp .env.exemplo .env            # ajuste senha, sal e chave do Portal da Transparência
+docker compose up -d --build
+docker compose exec etl python -m saude_etl coletar ibge
+docker compose exec etl python -m saude_etl organizacao "Minha Consultoria" 3169901,3106200 --email voce@exemplo.org
+```
+
+O último comando mostra o token de acesso. Abra http://localhost:3000 e informe o token.
+
+Para ver as telas sem acesso às fontes, carregue os dados fictícios (municípios com código 99xxxx) e entre com `demo-token`:
+
+```bash
+docker compose exec etl python -m saude_etl demo
+```
+
+## Rodar sem Docker
+
+```bash
+pip install -r requirements-dev.txt
+export DATABASE_URL=postgresql://postgres@localhost:5432/saude
+(cd etl && python -m saude_etl demo)
+(cd backend && uvicorn app.main:app --port 8000)
+(cd web && npm install && npm run dev)
+```
+
+Comandos do ETL (`cd etl`): `coletar [fonte]`, `alertas`, `agendar`, `schema`, `demo`, `organizacao`.
+
+## Testes
+
+```bash
+export TEST_DATABASE_URL=postgresql://postgres@localhost:5432/saude_test   # banco descartável
+(cd etl && pytest -q)
+(cd backend && pytest -q)
+```
+
+Os testes de integração apagam e recriam o schema do banco de teste.
+
+## Verificadores do MVP
+
+| ID | Gatilho |
+| --- | --- |
+| ALT-001 | Equipe ativa no CNES sem custeio na parcela APS |
+| ALT-002 | Valor não recebido na APS acima de 5% do potencial |
+| ALT-003 | Composição mínima ou carga horária incompleta (pré-glosa) |
+| ALT-004 | Equipe com 3 competências seguidas sem produção |
+| ALT-005 | Execução do teto MAC livre abaixo de 70% ou acima de 110% |
+| ALT-006 | Glosa SIA acima de 5% no estabelecimento |
+| ALT-007 | AIH rejeitadas (valor estimado pela AIH média do estabelecimento) |
+| ALT-008 | Procedimento com CBO ou habilitação incompatível com a SIGTAP |
+| ALT-009 | Aplicação em saúde abaixo de 15% (LC 141) |
+| ALT-010 | Bimestre do SIOPS vencido e não transmitido |
+| ALT-011 | Queda de mais de 20% no repasse de uma ação federal |
+| ALT-012 | Emenda empenhada sem movimentação há mais de 60 dias |
+
+## Próximos passos (V1)
+
+- Validar e automatizar FNS, SIOPS, Pagamento APS e SISMAC a partir do servidor.
+- e-Gestor (credenciamento e homologação), classificação APS, SI-PNI, SINASC/SIM, InfoDengue, DigiSUS.
+- Hospitalar com razão observado/esperado, fluxo intermunicipal, APAC e capacidade instalada.
+- Assistente de IA com consultas ao banco, diagnóstico e plano 5W2H.
+- Ampliar o catálogo para 50 ou mais verificadores.
