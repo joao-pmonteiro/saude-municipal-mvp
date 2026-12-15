@@ -27,7 +27,7 @@ db/            schema PostgreSQL (dados públicos compartilhados + tabelas por o
 etl/           coletores, orquestrador diário e motor de verificadores (Python)
 backend/       API REST (FastAPI)
 web/           telas (Next.js)
-entrada/       pasta monitorada para arquivos CSV das fontes sem API validada
+entrada/       pasta monitorada para arquivos CSV (produção APS/SISAB)
 docs/modelos/  modelos de CSV por fonte (valores ilustrativos)
 ```
 
@@ -47,9 +47,13 @@ Coletar todo dia não significa que todas as fontes mudam todo dia. FNS e emenda
 | SIA e SIH (produção, AIH, rejeitadas) | FTP DATASUS, arquivos .dbc por UF | Automática; idem |
 | SIGTAP | ZIP mensal no FTP DATASUS, lido pelos arquivos de layout | Automática |
 | Emendas (função Saúde) | API do Portal da Transparência (chave gratuita) | Automática com `PORTAL_TRANSPARENCIA_CHAVE` |
-| FNS, SIOPS, Pagamento APS, produção APS, SISMAC | CSV na pasta `entrada/` (`{fonte}_{escopo}_{AAAAMM}.csv`) | Semiautomática até validar as rotas de exportação dos portais |
+| FNS (repasses fundo a fundo) | consultafns.saude.gov.br, acumulado do ano por ação; foto diária e valor mensal pela diferença entre fotos | Automática, diária |
+| SIOPS (indicador 3.2 e RREO) | siops.datasus.gov.br, consultas públicas por município e bimestre | Automática; checa o último bimestre vencido, o anterior e o 6º do ano passado |
+| Relatório de Pagamento APS | relatorioaps-prd.saude.gov.br, totais por componente e validação de cada equipe (INE) | Automática; parcela do mês e as duas anteriores |
+| SISMAC (teto MAC) | sismac.saude.gov.br, Quadro 1 do teto detalhado | Automática, diária; grava só quando o teto muda |
+| Produção APS (SISAB) | CSV na pasta `entrada/` (`aps_prod_{escopo}_{AAAAMM}.csv`) | Semiautomática: o SISAB só abre em sessão de navegador |
 
-As rotas do FNS, SIOPS, Relatório de Pagamento APS e SISMAC não foram testadas daqui porque o ambiente de desenvolvimento bloqueia os portais do governo. O próximo passo é validá-las a partir do servidor de produção e trocar o importador de CSV por coletores automáticos com a mesma interface (`Coletor.disponiveis` e `Coletor.baixar`).
+As rotas do FNS, SIOPS, Relatório de Pagamento APS e SISMAC foram validadas em 15/12/2026 com Ubá/MG. O Relatório de Pagamento APS não informa valor por equipe: o componente fixo é rateado entre as equipes pagas (estimativa) e os totais oficiais ficam em `aps_componente`.
 
 CNS de profissionais nunca é guardado em claro (hash com sal em `CNS_SALT`). A tabela `aps_valor_referencia` deve ser preenchida com os valores vigentes da portaria de financiamento da APS; sem ela, os alertas de equipe saem com R$ 0.
 
@@ -99,7 +103,7 @@ Os testes de integração apagam e recriam o schema do banco de teste.
 | --- | --- |
 | ALT-001 | Equipe ativa no CNES sem custeio na parcela APS |
 | ALT-002 | Valor não recebido na APS acima de 5% do potencial |
-| ALT-003 | Composição mínima ou carga horária incompleta (pré-glosa) |
+| ALT-003 | Equipe com composição incompleta ou suspensa por composição na parcela APS |
 | ALT-004 | Equipe com 3 competências seguidas sem produção |
 | ALT-005 | Execução do teto MAC livre abaixo de 70% ou acima de 110% |
 | ALT-006 | Glosa SIA acima de 5% no estabelecimento |
@@ -109,10 +113,11 @@ Os testes de integração apagam e recriam o schema do banco de teste.
 | ALT-010 | Bimestre do SIOPS vencido e não transmitido |
 | ALT-011 | Queda de mais de 20% no repasse de uma ação federal |
 | ALT-012 | Emenda empenhada sem movimentação há mais de 60 dias |
+| ALT-013 | Equipe suspensa por falta de envio de produção |
 
 ## Próximos passos (V1)
 
-- Validar e automatizar FNS, SIOPS, Pagamento APS e SISMAC a partir do servidor.
+- Automatizar a produção APS (SISAB) com navegador sem interface.
 - e-Gestor (credenciamento e homologação), classificação APS, SI-PNI, SINASC/SIM, InfoDengue, DigiSUS.
 - Hospitalar com razão observado/esperado, fluxo intermunicipal, APAC e capacidade instalada.
 - Assistente de IA com consultas ao banco, diagnóstico e plano 5W2H.

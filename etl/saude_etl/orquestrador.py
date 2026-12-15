@@ -24,11 +24,15 @@ from datetime import date
 from pathlib import Path
 
 from . import db
-from .collectors.arquivo import DESTINOS, ColetorArquivo
+from .collectors.aps_pagamento import ColetorAPSPagamento
+from .collectors.arquivo import ColetorArquivo
 from .collectors.datasus import ColetorCNES, ColetorSIA, ColetorSIH
 from .collectors.emendas import ColetorEmendas
+from .collectors.fns import ColetorFNS
 from .collectors.ibge import ColetorIBGE
 from .collectors.sigtap import ColetorSIGTAP
+from .collectors.siops import ColetorSIOPS
+from .collectors.sismac import ColetorSISMAC
 from .rules import engine
 
 log = logging.getLogger("saude_etl")
@@ -52,7 +56,12 @@ def coletores(municipios: list[dict], so: str | None = None):
         "sih": lambda: ColetorSIH(municipios),
         "sigtap": lambda: ColetorSIGTAP(municipios),
         "emendas": lambda: ColetorEmendas(municipios),
-        **{f: (lambda f=f: ColetorArquivo(municipios, f)) for f in DESTINOS},
+        "fns": lambda: ColetorFNS(municipios),
+        "siops": lambda: ColetorSIOPS(municipios),
+        "aps_pag": lambda: ColetorAPSPagamento(municipios),
+        "sismac": lambda: ColetorSISMAC(municipios),
+        # produção APS (SISAB) só abre em sessão de navegador: segue por arquivo exportado
+        "aps_prod": lambda: ColetorArquivo(municipios, "aps_prod"),
     }
     if so:
         return [todos[so]()]

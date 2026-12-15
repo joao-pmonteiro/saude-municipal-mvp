@@ -29,7 +29,7 @@ def test_demo_dispara_todas_as_regras(conn):
     info = carregar_demo(conn, date(2026, 12, 14))
     assert info["alertas"]["erros"] == []
     regras = {r["regra"] for r in conn.execute("SELECT DISTINCT regra FROM alerta").fetchall()}
-    assert regras == {f"ALT-{i:03d}" for i in range(1, 13)}
+    assert regras == {f"ALT-{i:03d}" for i in range(1, 14)}
 
 
 def test_alertas_idempotentes_e_autoresolucao(conn):

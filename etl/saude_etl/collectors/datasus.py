@@ -181,7 +181,7 @@ def parse_cnes_ep(regs: Iterable[dict], municipios: set[str], comp: str) -> list
         ibge6 = str(_col(r, "CODUFMUN"))[:6]
         if ibge6 not in municipios:
             continue
-        ine = str(_col(r, "INE", "ID_EQUIPE", "SEQ_EQUIPE")).strip()
+        ine = str(_col(r, "IDEQUIPE", "INE", "ID_EQUIPE", "SEQ_EQUIPE")).strip()
         if not ine:
             continue
         tipo_cod = str(_col(r, "TIPO_EQP")).strip()
@@ -207,6 +207,7 @@ def parse_cnes_pf(regs: Iterable[dict], municipios: set[str], comp: str) -> list
             + int(_num(_col(r, "HORA_AMB", default=0)))
         row = {
             "ibge6": ibge6, "competencia": comp, "cnes": str(_col(r, "CNES")).zfill(7),
+            # o arquivo PF não traz o INE; o vínculo com a equipe vem do Relatório de Pagamento APS
             "ine": str(_col(r, "INE", default="")).strip(), "cns_hash": db.sha_cns(cns),
             "cbo": str(_col(r, "CBO")).strip()[:6], "carga_horaria": ch,
         }

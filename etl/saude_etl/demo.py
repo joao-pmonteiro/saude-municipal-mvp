@@ -62,7 +62,7 @@ def carregar_demo(conn, hoje: date | None = None) -> dict:
         {"modalidade": "eMulti", "valor_mensal": 12000, "norma": "valor fictício (demo)"},
     ], ["modalidade"])
 
-    fns, aps, eqs, profs, prod, sia, sih, teto, siops, emendas = ([] for _ in range(10))
+    fns, aps, eqs, profs, prod, sia, sih, teto, siops, emendas, valid = ([] for _ in range(11))
     for i, m in enumerate(municipios):
         ib = m["ibge6"]
         n_eq = 6 + i * 4
@@ -92,6 +92,15 @@ def carregar_demo(conn, hoje: date | None = None) -> dict:
                                 "componente": comp_, "valor_pago": round(pago, 2),
                                 "valor_potencial": round(potencial, 2),
                                 "situacao": "paga" if pago == potencial else "proporcional", "versao": "final"})
+                # validação da parcela: equipe 2 com composição incompleta (ALT-003),
+                # equipe 0 de Vale Verde suspensa por produção (ALT-013)
+                suspensa = ib == "990001" and e == 0
+                valid.append({"ibge6": ib, "competencia": c_aps, "ine": ine, "cnes": f"99{ib[-3:]}{e % 3:02d}",
+                              "componente": tipo, "tipo_equipe": tipo, "composicao": 75 if e == 2 else 100,
+                              "st_pagamento": "S", "st_equipe_ativa": "S",
+                              "st_suspensao_producao": "S" if suspensa else "N", "st_suspensao_duplicidade": "N",
+                              "st_suspensao_composicao": "N", "st_suspensao_orgao_controle": "N",
+                              "comp_cnes": c_cnes})
             # profissionais: equipe 2 com médico de 20h (ALT-003)
             if tipo == "eSF":
                 for cbo, ch in (("225142", 20 if e == 2 else 40), ("223565", 40), ("322245", 40), ("515105", 40)):
@@ -147,6 +156,7 @@ def carregar_demo(conn, hoje: date | None = None) -> dict:
 
     db.upsert(conn, "fns_repasse", fns, ["ibge6", "competencia", "bloco", "acao", "componente"])
     db.upsert(conn, "aps_pagamento", aps, ["ibge6", "competencia", "ine", "modalidade", "componente"])
+    db.upsert(conn, "aps_equipe_validacao", valid, ["ibge6", "competencia", "ine"])
     db.upsert(conn, "cnes_equipe", eqs, ["ibge6", "competencia", "ine"])
     db.upsert(conn, "cnes_profissional", profs, ["ibge6", "competencia", "cnes", "ine", "cns_hash", "cbo"])
     db.upsert(conn, "aps_producao", prod, ["ibge6", "competencia", "ine"])

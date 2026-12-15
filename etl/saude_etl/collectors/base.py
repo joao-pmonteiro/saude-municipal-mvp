@@ -24,7 +24,8 @@ class Lote:
     """Resultado de uma coleta: linhas por tabela, com a chave natural de cada uma."""
 
     tabelas: dict[str, tuple[list[str], list[dict]]] = field(default_factory=dict)
-    status: str = "completa"  # completa | consolidando | parcial | preliminar
+    status: str = "completa"  # completa | consolidando | parcial | preliminar | vazio (nada publicado ainda)
+    ignorar_no_hash: set = field(default_factory=set)  # ex.: data da foto, que muda todo dia
 
     def add(self, tabela: str, chave: list[str], linhas: list[dict]) -> None:
         if tabela in self.tabelas:
@@ -40,7 +41,8 @@ class Lote:
         allrows = []
         for nome in sorted(self.tabelas):
             allrows.append({"_t": nome})
-            allrows.extend(self.tabelas[nome][1])
+            allrows.extend({k: v for k, v in r.items() if k not in self.ignorar_no_hash}
+                           for r in self.tabelas[nome][1])
         return db.rows_hash(allrows)
 
 
@@ -59,6 +61,9 @@ class Coletor:
     def baixar(self, escopo: str, competencia: str) -> Lote:
         raise NotImplementedError
 
+    def pos_carga(self, conn, escopo: str, competencia: str) -> None:
+        """Gancho opcional executado na mesma transação, depois de gravar um lote novo."""
+
     def executar(self, conn, hoje: date) -> dict:
         resumo = {"fonte": self.fonte, "carregadas": [], "sem_novidade": 0, "erros": []}
         try:
@@ -73,6 +78,11 @@ class Coletor:
         for escopo, comp in alvos:
             try:
                 lote = self.baixar(escopo, comp)
+                if lote.status == "vazio" and not lote.total:
+                    # a fonte ainda não publicou este recorte: não marca a competência como carregada
+                    db.log_run(conn, self.fonte, escopo, comp, "ingestao", "sem_novidade", mensagem="ainda não publicado")
+                    resumo["sem_novidade"] += 1
+                    continue
                 h = lote.hash()
                 anterior = db.loaded_competencia(conn, self.fonte, escopo, comp)
                 if anterior and anterior["hash_arquivo"] == h and anterior["status"] == lote.status:
@@ -81,6 +91,7 @@ class Coletor:
                     continue
                 for tabela, (chave, linhas) in lote.tabelas.items():
                     db.upsert(conn, tabela, linhas, chave)
+                self.pos_carga(conn, escopo, comp)
                 db.mark_competencia(conn, self.fonte, escopo, comp, lote.status, h, lote.total)
                 db.log_run(conn, self.fonte, escopo, comp, "ingestao", "ok", lote.total)
                 conn.commit()

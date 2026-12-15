@@ -108,9 +108,9 @@ def test_importador_csv(tmp_path):
                        "componente": "", "valor": 1500.25}]
 
 
-def test_catalogo_tem_12_regras_com_campos():
+def test_catalogo_tem_13_regras_com_campos():
     regras = carregar()
-    assert len(regras) == 12
+    assert len(regras) == 13
     for r in regras:
         assert r.id.startswith("ALT-") and r.severidade in {"critica", "alta", "media"}
         for campo in ("ibge6", "entidade", "competencia", "valor_risco", "mensagem"):

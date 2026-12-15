@@ -55,40 +55,20 @@
       AND 100 * nao_recebido / NULLIF(pago + nao_recebido, 0) > %(limite_pct)s
 
 - id: ALT-003
-  titulo: Composição mínima ou carga horária incompleta (pré-glosa)
+  titulo: Composição mínima incompleta na validação da parcela APS
   severidade: alta
-  acao: Ajustar a carga horária ou remanejar profissional no CNES antes do fechamento da competência.
+  acao: Completar a equipe (profissionais e carga horária) no CNES antes do fechamento da próxima competência.
   link: /municipios/{ibge6}/aps
   sql: |
-    WITH ult AS (SELECT ibge6, max(competencia) c FROM cnes_equipe GROUP BY ibge6),
-         eq AS (SELECT e.* FROM cnes_equipe e JOIN ult u ON u.ibge6 = e.ibge6 AND u.c = e.competencia
-                WHERE e.ativa AND e.tipo IN ('eSF','eAP','eSB')),
-         prof AS (
-           SELECT p.ibge6, p.competencia, p.ine,
-                  max(CASE WHEN p.cbo LIKE '2251%%' OR p.cbo LIKE '2231%%' THEN p.carga_horaria END) med_ch,
-                  max(CASE WHEN p.cbo LIKE '2235%%' THEN p.carga_horaria END) enf_ch,
-                  max(CASE WHEN p.cbo LIKE '3222%%' THEN p.carga_horaria END) tec_ch,
-                  max(CASE WHEN p.cbo LIKE '2232%%' THEN p.carga_horaria END) dent_ch
-           FROM cnes_profissional p WHERE p.ine <> ''
-           GROUP BY p.ibge6, p.competencia, p.ine),
-         falhas AS (
-           SELECT eq.ibge6, eq.ine, eq.tipo, eq.competencia,
-             CASE eq.tipo
-               WHEN 'eSF' THEN concat_ws('; ',
-                  CASE WHEN pr.med_ch IS NULL THEN 'sem médico' WHEN pr.med_ch < 40 THEN 'médico com '||pr.med_ch||'h (mín. 40h)' END,
-                  CASE WHEN pr.enf_ch IS NULL THEN 'sem enfermeiro' WHEN pr.enf_ch < 40 THEN 'enfermeiro com '||pr.enf_ch||'h (mín. 40h)' END,
-                  CASE WHEN pr.tec_ch IS NULL THEN 'sem técnico/auxiliar de enfermagem' END)
-               WHEN 'eAP' THEN concat_ws('; ',
-                  CASE WHEN pr.med_ch IS NULL THEN 'sem médico' WHEN pr.med_ch < 20 THEN 'médico com '||pr.med_ch||'h (mín. 20h)' END,
-                  CASE WHEN pr.enf_ch IS NULL THEN 'sem enfermeiro' WHEN pr.enf_ch < 20 THEN 'enfermeiro com '||pr.enf_ch||'h (mín. 20h)' END)
-               WHEN 'eSB' THEN
-                  CASE WHEN pr.dent_ch IS NULL THEN 'sem cirurgião-dentista' WHEN pr.dent_ch < 20 THEN 'dentista com '||pr.dent_ch||'h (mín. 20h)' END
-             END AS problema
-           FROM eq LEFT JOIN prof pr ON pr.ibge6 = eq.ibge6 AND pr.competencia = eq.competencia AND pr.ine = eq.ine)
-    SELECT f.ibge6, f.ine AS entidade, f.competencia, COALESCE(r.valor_mensal, 0) AS valor_risco,
-           format('Equipe %%s (%%s): %%s.', f.ine, f.tipo, f.problema) AS mensagem
-    FROM falhas f LEFT JOIN aps_valor_referencia r ON r.modalidade = f.tipo
-    WHERE f.problema IS NOT NULL AND f.problema <> ''
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM aps_equipe_validacao GROUP BY ibge6)
+    SELECT v.ibge6, v.ine AS entidade, v.competencia, COALESCE(r.valor_mensal, 0) AS valor_risco,
+           format('Equipe %%s (%%s, CNES %%s) ficou com composição de %%s%%%% na parcela %%s%%s.',
+                  v.ine, v.tipo_equipe, v.cnes, pct(COALESCE(v.composicao, 0)), v.competencia,
+                  CASE WHEN v.st_suspensao_composicao = 'S' THEN ' e foi suspensa por composição' ELSE '' END) AS mensagem
+    FROM aps_equipe_validacao v
+    JOIN ult u ON u.ibge6 = v.ibge6 AND u.c = v.competencia
+    LEFT JOIN aps_valor_referencia r ON r.modalidade = v.tipo_equipe
+    WHERE v.st_suspensao_composicao = 'S' OR (v.composicao IS NOT NULL AND v.composicao < 100)
 
 - id: ALT-004
   titulo: Equipe com meses seguidos sem produção
@@ -280,3 +260,18 @@
     FROM emenda
     WHERE ibge6 IS NOT NULL AND empenhado > pago
       AND ultima_mudanca < %(hoje)s::date - %(dias)s
+
+- id: ALT-013
+  titulo: Equipe suspensa por falta de envio de produção
+  severidade: critica
+  acao: Regularizar o envio da produção da equipe ao SISAB para reverter a suspensão na próxima parcela.
+  link: /municipios/{ibge6}/aps
+  sql: |
+    WITH ult AS (SELECT ibge6, max(competencia) c FROM aps_equipe_validacao GROUP BY ibge6)
+    SELECT v.ibge6, v.ine AS entidade, v.competencia, COALESCE(r.valor_mensal, 0) AS valor_risco,
+           format('Equipe %%s (%%s, CNES %%s) foi suspensa por produção na parcela %%s.',
+                  v.ine, v.tipo_equipe, v.cnes, v.competencia) AS mensagem
+    FROM aps_equipe_validacao v
+    JOIN ult u ON u.ibge6 = v.ibge6 AND u.c = v.competencia
+    LEFT JOIN aps_valor_referencia r ON r.modalidade = v.tipo_equipe
+    WHERE v.st_suspensao_producao = 'S'
