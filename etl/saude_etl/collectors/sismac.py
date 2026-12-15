@@ -41,7 +41,16 @@ def ids(pagina: str) -> dict:
         return m.group(1) if m else None
     auto = achar("filtroPesquisaMunicipio")
     botao = achar("acaoPesquisarFiltroMunicipio")
-    form = (auto or botao or "").split(":")[0] or None
+    # os ids não têm o prefixo do formulário (prependId=false): o formulário é o <form> que
+    # contém o autocomplete, isto é, o último aberto antes dele no HTML
+    form = None
+    alvo = pagina.find(f'id="{auto}') if auto else -1
+    for m in re.finditer(r'<form\b[^>]*\bid="([^"]+)"', pagina):
+        if alvo < 0 or m.start() > alvo:
+            break
+        form = m.group(1)
+    if form is None and auto and ":" in auto:
+        form = auto.split(":")[0]
     return {"form": form, "auto": auto, "botao": botao}
 
 

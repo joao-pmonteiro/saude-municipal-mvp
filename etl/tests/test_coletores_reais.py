@@ -135,6 +135,29 @@ def test_aps_modalidade():
     assert aps.modalidade("Agentes Comunitários de Saúde") == "ACS"
 
 
+def test_aps_valores_textuais_do_portal():
+    # formato real observado em 15/12/2026: composição "100%" e situações por extenso
+    assert aps._f("100%") == 100.0 and aps._f("87,5%") == 87.5 and aps._f("") == 0.0
+    assert aps._sn("VÁLIDO") == "S" and aps._sn("INVÁLIDO") == "N"
+    assert aps._sn("ATIVA") == "S" and aps._sn("INATIVA") == "N" and aps._sn("ATIVO") == "S"
+    assert aps._sn("SUSPENSO") == "S" and aps._sn("NÃO SUSPENSO") == "N"
+    assert aps._sn("NÃO") == "N" and aps._sn("SIM") == "S" and aps._sn(None) is None
+    det = {"qtTeto": 54, "qtPagamento": 2, "vlPagamentoFixo": 20000, "vlTotal": 20000,
+           "validacoesEquipes": [
+               {"coEquipe": "0000275174", "coTipoEquipe": "70", "codigoEstabelecimento": "5371309",
+                "composicao": "100%", "stPagamento": "VÁLIDO", "stEquipeAtiva": "ATIVA",
+                "stSuspensaoProducao": "NÃO SUSPENSO", "nuCompCnes": "202510"},
+               {"coEquipe": "0000275182", "coTipoEquipe": "70", "codigoEstabelecimento": "2148609",
+                "composicao": "100%", "stPagamento": "INVÁLIDO", "stEquipeAtiva": "ATIVA",
+                "stSuspensaoProducao": "SUSPENSO", "nuCompCnes": "202510"}]}
+    p = aps.parse_detalhado(det, "316990", "202512", "Equipe de Saúde da Família - eSF", "eSF/eAP")
+    v = {x["ine"]: x for x in p["aps_equipe_validacao"]}
+    assert v["0000275174"]["composicao"] == 100.0 and v["0000275174"]["st_pagamento"] == "S"
+    assert v["0000275182"]["st_suspensao_producao"] == "S"
+    sit = {x["ine"]: x["situacao"] for x in p["aps_pagamento"] if x["ine"]}
+    assert sit == {"0000275174": "paga", "0000275182": "suspensa"}
+
+
 # ---------------------------------------------------------------- SISMAC
 PAGINA = """<form id="frm"><input id="frm:filtroPesquisaMunicipio_input" name="frm:filtroPesquisaMunicipio_input"/>
 <button id="frm:acaoPesquisarFiltroMunicipio"></button>
@@ -150,6 +173,16 @@ def test_sismac_descobre_ids_e_viewstate():
                                   "botao": "frm:acaoPesquisarFiltroMunicipio"}
     assert sismac.view_state(PAGINA) == "abc123"
     assert sismac.view_state(PARCIAL) == "xyz789"
+
+
+def test_sismac_ids_sem_prefixo_do_formulario():
+    # formato real do portal (prependId=false): ids sem prefixo, formulário "formTemplate"
+    pagina = """<form id="busca"></form><form id="formTemplate" method="post">
+<input id="filtroPesquisaMunicipio_input" name="filtroPesquisaMunicipio_input"/>
+<input id="filtroPesquisaMunicipio_hinput" name="filtroPesquisaMunicipio_hinput"/>
+<button id="acaoPesquisarFiltroMunicipio"></button></form><form id="outro"></form>"""
+    assert sismac.ids(pagina) == {"form": "formTemplate", "auto": "filtroPesquisaMunicipio",
+                                  "botao": "acaoPesquisarFiltroMunicipio"}
 
 
 def test_sismac_quadro1_e_coletor():

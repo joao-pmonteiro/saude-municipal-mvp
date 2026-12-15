@@ -64,6 +64,23 @@ def test_datasus_monitor_detecta_arquivos():
     assert ("MG", "202608") in c.disponiveis(date(2026, 12, 14))
 
 
+def test_ler_dbc_filtra_municipios(monkeypatch):
+    import sys
+    import types
+
+    regs = [{"CODUFMUN": "316990", "CNES": "1"}, {"CODUFMUN": "310620", "CNES": "2"},
+            {"PA_UFMUN": "316990", "PA_PROC_ID": "x"}, {"MUNIC_MOV": "", "CNES": "3"}]
+
+    class DF:
+        def to_dict(self, orient):
+            return regs
+
+    fake = types.SimpleNamespace(read_dbc=lambda caminho, encoding: DF())
+    monkeypatch.setitem(sys.modules, "pyreaddbc", fake)
+    assert len(datasus.ler_dbc("x.dbc")) == 4
+    assert [r.get("CNES") or r.get("PA_PROC_ID") for r in datasus.ler_dbc("x.dbc", {"316990"})] == ["1", "x"]
+
+
 def test_sigtap_zip():
     def tabela(nome, layout, linhas):
         return {f"{nome}.txt": "\n".join(linhas), f"{nome}_layout.txt": "Coluna,Tamanho,Inicio,Fim,Tipo\n" + layout}

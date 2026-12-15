@@ -38,17 +38,27 @@ def _norm(s) -> str:
 
 
 def _sn(v) -> str | None:
-    """Normaliza os indicadores do portal (S/N, SIM/NAO, true/false) para 'S'/'N'."""
+    """Normaliza os indicadores do portal para 'S'/'N'.
+
+    O portal usa textos como "VÁLIDO"/"INVÁLIDO", "ATIVA"/"INATIVA", "ATIVO" e
+    "SUSPENSO"/"NÃO SUSPENSO", além de S/N e SIM/NÃO.
+    """
     if v is None or v == "":
         return None
-    return "S" if _norm(v) in ("S", "SIM", "TRUE", "1", "Y") else "N"
+    n = _norm(v)
+    if n.startswith(("NAO", "IN", "N ")) or n in ("N", "FALSE", "0"):
+        return "N"
+    if n in ("S", "SIM", "TRUE", "1", "Y") or n.startswith(("VALID", "ATIV", "SUSPENS")):
+        return "S"
+    return "N"
 
 
 def _f(v) -> float:
     try:
         return float(v or 0)
     except (TypeError, ValueError):
-        return float(str(v).replace(".", "").replace(",", "."))
+        s = str(v).strip().rstrip("%").strip()
+        return float(s.replace(".", "").replace(",", ".")) if s else 0.0
 
 
 def modalidade(componente: str) -> str:

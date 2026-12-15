@@ -75,18 +75,46 @@ def arquivos_da_competencia(lista: dict[str, int], prefixo: str, uf: str, comp: 
     return sorted(n for n in lista if padrao.match(n))
 
 
-def baixar_e_ler(prefixo: str, nome: str) -> list[dict]:
-    """Baixa o .dbc e devolve os registros como dicionários (depende de pyreaddbc)."""
-    from pyreaddbc import read_dbc  # importado aqui para os testes não exigirem a lib
+CAMPOS_MUNICIPIO = ("CODUFMUN", "PA_UFMUN", "MUNIC_MOV", "MUN_MOV")
 
+
+def ler_dbc(caminho: str, municipios: set[str] | None = None) -> list[dict]:
+    """Lê um .dbc do DATASUS e devolve os registros como dicionários.
+
+    pyreaddbc 2.x só traz ``dbc2dbf``; a leitura do .dbf é feita com dbfread (dependência dela),
+    registro a registro. Com ``municipios``, guarda só as linhas desses códigos IBGE de 6 dígitos,
+    para não carregar a UF inteira na memória (os arquivos de SIA/PF de MG têm milhões de linhas).
+    """
+    import pyreaddbc
+
+    if hasattr(pyreaddbc, "read_dbc"):  # pyreaddbc 1.x
+        regs = pyreaddbc.read_dbc(caminho, encoding="iso-8859-1").to_dict(orient="records")
+    else:
+        from dbfread import DBF
+
+        dbf = caminho + ".dbf"
+        pyreaddbc.dbc2dbf(caminho, dbf)
+        regs = DBF(dbf, encoding="iso-8859-1", char_decode_errors="replace", load=False)
+    out = []
+    for r in regs:
+        r = dict(r)
+        if municipios is not None:
+            cod = next((str(r[c]).strip()[:6] for c in CAMPOS_MUNICIPIO if r.get(c) not in (None, "")), "")
+            if cod not in municipios:
+                continue
+        out.append(r)
+    return out
+
+
+def baixar_e_ler(prefixo: str, nome: str, municipios: set[str] | None = None) -> list[dict]:
+    """Baixa o .dbc do FTP e devolve os registros (filtrados pelos municípios, se informados)."""
     with tempfile.TemporaryDirectory() as tmp:
         caminho = os.path.join(tmp, nome)
         with ftplib.FTP(FTP_HOST, timeout=300) as ftp, open(caminho, "wb") as fh:
             ftp.login()
             ftp.cwd(DIRS[prefixo])
             ftp.retrbinary(f"RETR {nome}", fh.write)
-        df = read_dbc(caminho, encoding="iso-8859-1")
-        return df.to_dict(orient="records")
+        return ler_dbc(caminho, municipios)
 
 
 def _col(reg: dict, *nomes: str, default=""):
@@ -273,7 +301,10 @@ class _ColetorDatasus(Coletor):
                 continue
             regs: list[dict] = []
             for nome in nomes:
-                regs.extend(self._leitor(prefixo, nome))
+                if self._leitor is baixar_e_ler:
+                    regs.extend(self._leitor(prefixo, nome, set(self.ibge6)))
+                else:
+                    regs.extend(self._leitor(prefixo, nome))
             lote.add(tabela, chave, parser(regs, self.ibge6, competencia))
         lote.status = "parcial" if faltando else "completa"
         return lote
