@@ -52,9 +52,13 @@ def numeros(celulas: list[str]) -> list[float]:
     return [n for n in (numero_br(c) for c in celulas) if n is not None]
 
 
+SINAL = re.compile(r"^\(\s*[=+\-]\s*\)\s*")
+
+
 def achar(linhas_: list[list[str]], comeca: str) -> list[str] | None:
+    """Primeira linha cuja 1ª célula começa com ``comeca`` (ignora marcadores "(=)", "(-)", "(+)")."""
     alvo = comeca.upper()
     for l in linhas_:
-        if l and l[0].upper().startswith(alvo):
+        if l and SINAL.sub("", l[0]).upper().startswith(alvo):
             return l
     return None

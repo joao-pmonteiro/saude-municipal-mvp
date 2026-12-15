@@ -59,6 +59,18 @@ def test_siops_parsers():
     assert siops.corpo(2026, "31", 5, "316990")["cmbPeriodo"] == "20"
 
 
+def test_siops_rreo_com_marcadores_de_sinal():
+    # formato real (Ubá 2025/6º bim): linhas do RREO começam com "(=)", "(-)"
+    html = """<table>
+<tr><td>TOTAL DAS RECEITAS RESULTANTES DE IMPOSTOS E TRANFERÊNCIAS CONSTITUCIONAIS E LEGAIS - (III) = (I) + (II)</td>
+    <td>327.056.000,00</td><td>327.056.000,00</td><td>276.887.172,88</td><td>84,66</td></tr>
+<tr><td>(-) Despesas Custeadas com Recursos Vinculados à Parcela do Percentual Mínimo (XIV)</td>
+    <td>0,00</td><td>0,00</td><td>0,00</td></tr>
+<tr><td>(=) VALOR APLICADO EM ASPS (XVI) = (XII - XIII - XIV - XV)</td>
+    <td>74.026.674,90</td><td>72.943.293,29</td><td>65.800.772,03</td></tr></table>"""
+    assert siops.parse_rreo(html) == {"receita_base": 276887172.88, "despesa_asps": 74026674.9}
+
+
 def test_siops_bimestre_nao_transmitido_fica_vazio():
     class R:
         def __init__(self, t): self.content = t.encode("iso-8859-15")
