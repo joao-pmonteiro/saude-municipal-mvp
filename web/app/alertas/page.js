@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import Shell from "../Shell";
+import Shell, { useUsuario } from "../Shell";
 import { api, fmt, SEVERIDADE } from "@/lib/api";
 
 function Alertas() {
+  const usuario = useUsuario();
+  const podeResolver = usuario?.perfil !== "leitor";
   const [lista, setLista] = useState(null);
   const [sev, setSev] = useState("");
   const [status, setStatus] = useState("novo");
@@ -55,7 +57,7 @@ function Alertas() {
                   <div style={{ fontSize: 12, color: "var(--muted)" }}>{a.acao}</div></td>
                 <td className="n">{fmt.brl(Number(a.valor_risco))}</td>
                 <td>{fmt.comp(a.competencia)}</td>
-                <td>{a.status === "novo" && <button className="sec" onClick={() => resolver(a.id)}>Resolver</button>}</td>
+                <td>{a.status === "novo" && podeResolver && <button className="sec" onClick={() => resolver(a.id)}>Resolver</button>}</td>
               </tr>
             ))}
           </tbody>

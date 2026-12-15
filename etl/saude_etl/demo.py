@@ -14,6 +14,7 @@ from .competencia import shift, to_comp
 
 TOKEN_DEMO = "demo-token"
 TOKEN_PUBLICO_DEMO = "publico-demo"
+SENHA_DEMO = "demo1234"  # só para os dados fictícios
 
 
 def h(token: str) -> str:
@@ -40,12 +41,14 @@ def carregar_demo(conn, hoje: date | None = None) -> dict:
         "INSERT INTO organizacao (nome) VALUES ('Consultoria Demo') RETURNING id").fetchone()["id"]
     db.upsert(conn, "carteira", [{"organizacao_id": org, "ibge6": m["ibge6"]} for m in municipios],
               ["organizacao_id", "ibge6"])
+    from .senhas import gerar_hash
     conn.execute(
-        """INSERT INTO usuario (organizacao_id, email, nome, perfil, api_token_hash)
-           VALUES (%s, 'demo@exemplo.org', 'Usuário Demo', 'admin', %s)
+        """INSERT INTO usuario (organizacao_id, email, nome, perfil, api_token_hash, senha_hash, troca_senha)
+           VALUES (%s, 'demo@exemplo.org', 'Usuário Demo', 'admin', %s, %s, FALSE)
            ON CONFLICT (email) DO UPDATE SET organizacao_id = EXCLUDED.organizacao_id,
-                                             api_token_hash = EXCLUDED.api_token_hash""",
-        (org, h(TOKEN_DEMO)))
+                                             api_token_hash = EXCLUDED.api_token_hash,
+                                             senha_hash = EXCLUDED.senha_hash, troca_senha = FALSE""",
+        (org, h(TOKEN_DEMO), gerar_hash(SENHA_DEMO)))
     conn.execute(
         """INSERT INTO token_publico (token_hash, organizacao_id, ibge6, descricao)
            VALUES (%s, %s, '990001', 'Conselho Municipal de Saúde (demo)')
@@ -174,5 +177,5 @@ def carregar_demo(conn, hoje: date | None = None) -> dict:
     from .rules import engine
     conn.commit()
     resumo = engine.executar(conn, hoje)
-    return {"organizacao_id": org, "token_api": TOKEN_DEMO, "token_publico": TOKEN_PUBLICO_DEMO,
+    return {"organizacao_id": org, "login": "demo@exemplo.org", "senha": SENHA_DEMO, "token_api": TOKEN_DEMO, "token_publico": TOKEN_PUBLICO_DEMO,
             "municipios": [m["ibge6"] for m in municipios], "alertas": resumo}

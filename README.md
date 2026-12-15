@@ -15,6 +15,10 @@ Projeto clean-room: reproduz capacidades e métricas comuns ao mercado, com cód
 | Financeiro | Repasses por ação, SIOPS com projeção anual, emendas parlamentares |
 | Central de alertas | 12 verificadores com R$, deduplicados por ciclo e resolvidos sozinhos quando o problema some da fonte |
 | Exportação e transparência | Excel e CSV; link público revogável para conselheiros |
+| Acesso | Login por e-mail e senha, troca obrigatória no primeiro acesso e após redefinição, bloqueio de 15 min após 5 tentativas, sessões de 12 h |
+| Usuários e perfis | Admin (usuários, municípios, cargas), gestor (resolve alertas, exporta, gera links) e leitor (só consulta); trilha de auditoria |
+| Municípios | Busca pelo nome ou código IBGE e inclusão na carteira; a coleta do município começa na hora |
+| Cargas de dados | Painel do admin com periodicidade, competência carregada, data da última carga, origem e erros de cada fonte, e botão para coletar agora |
 
 ## Arquitetura
 
@@ -55,12 +59,13 @@ CNS de profissionais nunca é guardado em claro (hash com sal em `CNS_SALT`). A 
 cp .env.exemplo .env            # ajuste senha, sal e chave do Portal da Transparência
 docker compose up -d --build
 docker compose exec etl python -m saude_etl coletar ibge
-docker compose exec etl python -m saude_etl organizacao "Minha Consultoria" 3169901,3106200 --email voce@exemplo.org
+ADMIN_SENHA_INICIAL='senha-provisoria' docker compose exec -e ADMIN_SENHA_INICIAL etl \
+  python -m saude_etl admin --email voce@exemplo.org --organizacao "Minha Consultoria"
 ```
 
-O último comando mostra o token de acesso. Abra http://localhost:3000 e informe o token.
+Abra http://localhost:3000 e entre com o e-mail e a senha provisória. O sistema exige uma senha nova no primeiro acesso. A senha provisória nunca é gravada em claro. Depois, em Municípios, adicione os municípios acompanhados.
 
-Para ver as telas sem acesso às fontes, carregue os dados fictícios (municípios com código 99xxxx) e entre com `demo-token`:
+Para ver as telas sem acesso às fontes, carregue os dados fictícios (municípios com código 99xxxx) e entre com `demo@exemplo.org` / `demo1234` (ou o token de API `demo-token`):
 
 ```bash
 docker compose exec etl python -m saude_etl demo

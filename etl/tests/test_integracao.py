@@ -12,7 +12,7 @@ from saude_etl.demo import carregar_demo
 from saude_etl.rules import engine
 
 URL = os.environ.get("TEST_DATABASE_URL")
-SCHEMA = Path(__file__).resolve().parents[2] / "db" / "001_schema.sql"
+SCHEMA = Path(__file__).resolve().parents[2] / "db"
 pytestmark = pytest.mark.skipif(not URL, reason="defina TEST_DATABASE_URL")
 
 

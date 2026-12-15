@@ -6,6 +6,7 @@ import json
 import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
 import psycopg
@@ -32,8 +33,11 @@ def connect(url: str | None = None) -> Iterator[psycopg.Connection]:
 
 
 def apply_schema(conn: psycopg.Connection, path: str) -> None:
-    with open(path, encoding="utf-8") as fh:
-        conn.execute(fh.read())
+    """Aplica um arquivo .sql ou, se for pasta, todos os .sql dela em ordem."""
+    p = Path(path)
+    arquivos = sorted(p.glob("*.sql")) if p.is_dir() else [p]
+    for arq in arquivos:
+        conn.execute(arq.read_text(encoding="utf-8"))
 
 
 def upsert(

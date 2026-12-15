@@ -1,18 +1,19 @@
 """API do MVP de gestão de saúde municipal.
 
-Autenticação: cabeçalho ``Authorization: Bearer <token>`` (token do usuário, guardado como hash).
+Autenticação: login por e-mail e senha (``/api/v1/auth/login``) devolve um token de sessão;
+envie ``Authorization: Bearer <token>``. Enquanto a troca de senha estiver pendente, só as rotas
+de acesso respondem. Perfis: admin > gestor > leitor.
 Cada usuário só enxerga os municípios da carteira da sua organização.
 Rotas públicas (``/api/public/...``) usam um token revogável por município.
 """
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import secrets
 from decimal import Decimal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -25,7 +26,8 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 
 def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+    from .auth import token_hash
+    return token_hash(token)
 
 
 def _json(v):
@@ -42,17 +44,14 @@ def ok(data, message: str = "ok"):
     return {"success": True, "message": message, "data": _json(data)}
 
 
-# ------------------------------------------------------------------ auth
+# ------------------------------------------------------------------ acesso
 
-def usuario_atual(authorization: str | None = Header(default=None), conn=Depends(get_conn)) -> dict:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(401, "token ausente")
-    u = conn.execute(
-        "SELECT id, organizacao_id, nome, perfil FROM usuario WHERE api_token_hash = %s",
-        (_hash(authorization.split(" ", 1)[1].strip()),)).fetchone()
-    if not u:
-        raise HTTPException(401, "token inválido")
-    return u
+from .auth import exige, usuario_atual  # noqa: E402
+from .auth import router as auth_router  # noqa: E402
+from .admin import router as admin_router  # noqa: E402
+
+app.include_router(auth_router)
+app.include_router(admin_router)
 
 
 def municipio_da_carteira(ibge6: str, user=Depends(usuario_atual), conn=Depends(get_conn)) -> dict:
@@ -69,11 +68,6 @@ def municipio_da_carteira(ibge6: str, user=Depends(usuario_atual), conn=Depends(
 @app.get("/api/public/status")
 def status():
     return ok({"versao": app.version})
-
-
-@app.get("/api/v1/me")
-def me(user=Depends(usuario_atual)):
-    return ok(user)
 
 
 @app.get("/api/v1/municipios")
@@ -205,7 +199,7 @@ def listar_alertas(ibge6: str | None = None, status: str = "novo", severidade: s
 
 
 @app.post("/api/v1/alertas/{alerta_id}/resolver")
-def resolver(alerta_id: int, user=Depends(usuario_atual), conn=Depends(get_conn)):
+def resolver(alerta_id: int, user=Depends(exige("gestor")), conn=Depends(get_conn)):
     r = conn.execute(
         """UPDATE alerta a SET status = 'resolvido', resolucao = 'manual', resolvido_em = now()
            FROM carteira c WHERE a.id = %s AND c.ibge6 = a.ibge6 AND c.organizacao_id = %s RETURNING a.id""",
@@ -218,7 +212,7 @@ def resolver(alerta_id: int, user=Depends(usuario_atual), conn=Depends(get_conn)
 
 @app.get("/api/v1/municipios/{ibge6}/exportar")
 def exportar(formato: str = Query("xlsx", pattern="^(xlsx|csv)$"),
-             m=Depends(municipio_da_carteira), conn=Depends(get_conn)):
+             m=Depends(municipio_da_carteira), _u=Depends(exige("gestor")), conn=Depends(get_conn)):
     alertas = conn.execute(
         """SELECT regra, severidade, titulo, mensagem, valor_risco, acao, competencia, criado_em::date criado
            FROM alerta WHERE ibge6 = %s AND status = 'novo' ORDER BY valor_risco DESC""",
@@ -262,7 +256,7 @@ class NovoToken(BaseModel):
 
 
 @app.post("/api/v1/tokens-publicos")
-def criar_token(body: NovoToken, user=Depends(usuario_atual), conn=Depends(get_conn)):
+def criar_token(body: NovoToken, user=Depends(exige("gestor")), conn=Depends(get_conn)):
     municipio_da_carteira(body.ibge6, user, conn)
     token = secrets.token_urlsafe(24)
     conn.execute("INSERT INTO token_publico (token_hash, organizacao_id, ibge6, descricao) VALUES (%s,%s,%s,%s)",
@@ -272,7 +266,7 @@ def criar_token(body: NovoToken, user=Depends(usuario_atual), conn=Depends(get_c
 
 
 @app.delete("/api/v1/tokens-publicos/{token}")
-def revogar_token(token: str, user=Depends(usuario_atual), conn=Depends(get_conn)):
+def revogar_token(token: str, user=Depends(exige("gestor")), conn=Depends(get_conn)):
     r = conn.execute("UPDATE token_publico SET revogado = TRUE WHERE token_hash = %s AND organizacao_id = %s RETURNING ibge6",
                      (_hash(token), user["organizacao_id"])).fetchone()
     conn.commit()
@@ -297,7 +291,7 @@ def painel_publico(token: str, conn=Depends(get_conn)):
 
 
 @app.get("/api/v1/etl/status")
-def etl_status(user=Depends(usuario_atual), conn=Depends(get_conn)):
+def etl_status(user=Depends(exige("admin")), conn=Depends(get_conn)):
     runs = conn.execute(
         """SELECT fonte, escopo, competencia, etapa, status, linhas, mensagem, finalizado_em
            FROM etl_run ORDER BY id DESC LIMIT 100""").fetchall()

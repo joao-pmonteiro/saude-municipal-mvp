@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
-import Shell from "../../Shell";
+import Shell, { useUsuario } from "../../Shell";
 import { Competencias, Indice, Kpi, SerieBarras } from "../../Componentes";
 import { api, baixar, fmt, SEVERIDADE } from "@/lib/api";
 
@@ -87,6 +87,8 @@ function Financeiro({ ibge6 }) {
 }
 
 function Painel({ ibge6 }) {
+  const usuario = useUsuario();
+  const podeOperar = usuario?.perfil !== "leitor";
   const [d, setD] = useState(null);
   const [erro, setErro] = useState(null);
   const [aba, setAba] = useState("resumo");
@@ -113,11 +115,11 @@ function Painel({ ibge6 }) {
           <h1>{m.nome} - {m.uf}</h1>
           <div className="sub">IBGE {m.ibge7} · população {fmt.num(m.populacao)} ({m.populacao_ano ?? "—"})</div>
         </div>
-        <div className="barra">
+        {podeOperar && <div className="barra">
           <button className="sec" onClick={() => baixar(`/api/v1/municipios/${ibge6}/exportar?formato=xlsx`, `municipio_${ibge6}.xlsx`)}>Exportar Excel</button>
           <button className="sec" onClick={() => baixar(`/api/v1/municipios/${ibge6}/exportar?formato=csv`, `alertas_${ibge6}.csv`)}>CSV</button>
           <button onClick={gerarLink}>Gerar link público</button>
-        </div>
+        </div>}
       </div>
       {link && <div className="card" style={{ marginBottom: 14 }}>Link para conselheiros (guarde agora, não será exibido de novo): <a href={link}>{link}</a></div>}
 
